@@ -355,9 +355,10 @@
         <td class="num">${U.money(st.sold)}</td><td class="num">${r ? U.money(st.prize) : ''}</td><td><div class="row"><button class="btn sm pri" data-save="${l.id}">Guardar</button>${r ? `<button class="btn sm ghost" data-del="${l.id}">Borrar</button>` : ''}</div>${r ? `<small>por ${U.esc(r.by)} ${U.time(r.at)}</small>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
     UI.$('#rd').onchange = e => { resultados.d = e.target.value; render(); };
     if (DB.mode === 'servidor') feedStatus(UI.$('#feedst'));
+    splitMode(v, d, lots);
     Docs.bind(v, 'res', () => ({ title: 'Resultados de lotería', subtitle: U.d(d), sections: [{ columns: [{ h: 'Lotería', w: 2.5 }, { h: 'Hora' }, { h: '1ra', align: 'right' }, { h: '2da', align: 'right' }, { h: '3ra', align: 'right' }, { h: 'Vendido', w: 1.3, align: 'right' }, { h: 'Premios', w: 1.3, align: 'right' }],
       rows: lots.filter(l => Lot.playsOn(l, d)).map(l => { const r = DB.get('results', l.id + '_' + d) || {}; const st = soldPrize(l.id, d); return [l.name, U.hhmm12(Lot.timeFor(l, d)), r.n1 || '—', r.n2 || '—', r.n3 || '—', U.money(st.sold), r.n1 ? U.money(st.prize) : '']; }) }] }), () => 'resultados_' + d);
-    v.querySelectorAll('.rn').forEach(i => i.oninput = () => { i.value = i.value.replace(/\D/g, '').slice(0, 2); if (i.value.length === 2) { const all = UI.$$('.rn'); const nx = all[all.indexOf(i) + 1]; if (nx) nx.focus(); } });
+    v.querySelectorAll('.rn').forEach(i => i.oninput = () => { i.value = i.value.replace(/\D/g, '').slice(0, 2); if (i.value.length === 2) { const row = [...i.closest('tr').querySelectorAll('.rn')]; const nx = row[row.indexOf(i) + 1]; if (nx) nx.focus(); } });
     v.querySelectorAll('[data-save]').forEach(b => b.onclick = async () => {
       const id = b.dataset.save; const row = v.querySelector(`[data-row="${id}"]`); const vals = {};
       row.querySelectorAll('.rn').forEach(i => vals[i.dataset.k] = i.value.padStart(2, '0'));
@@ -371,6 +372,7 @@
       DB.put('results', { id: key, lot: id, date: d, n1: vals.n1, n2: vals.n2, n3: vals.n3, by: Auth.user().username, at: Date.now() });
       DB.log(prev ? 'resultado.corregido' : 'resultado.ingresado', `${Lot.name(id)} ${d}: ${vals.n1}-${vals.n2}-${vals.n3}`);
       try { await DB.confirm('results', key); const n = BRD.gradeAll(); UI.toast(DB.serverMode ? 'Resultado guardado; el servidor calificó los tickets' : `Resultado guardado · ${n} tickets calificados`); } catch (err) { UI.toast(err.message, 'bad'); } render();
+      const nx = document.querySelector('tr.res-due .rn'); if (nx) nx.focus();
     });
     v.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       const id = b.dataset.del; if (!await UI.confirm('¿Borrar el resultado? Los tickets no pagados volverán a pendiente.')) return;
@@ -378,6 +380,30 @@
         .forEach(t => DB.put('tickets', Object.assign({}, t, { status: 'pendiente', prize: 0, lines: t.lines.map(l => (l.lot === id || l.lot2 === id) ? Object.assign({}, l, { result: null, prize: 0 }) : l) }), { silent: true }));
       DB.remove('results', id + '_' + d); DB.log('resultado.borrado', `${Lot.name(id)} ${d}`); BRD.gradeAll(); render();
     });
+  }
+  /* ingreso rápido: página de resultados de referencia al lado del formulario */
+  function splitMode(v, d, lots) {
+    const dev = BRD.Brand.Device.get(); const on = !!dev.resSplit; const ref = dev.resRef || 'https://www.loteriadominicana.com.do/';
+    const tbl = v.querySelector('.tbl-wrap'); if (!tbl) return;
+    const bar = document.createElement('div'); bar.className = 'row'; bar.style.margin = '12px 0 0';
+    bar.innerHTML = `<button class="btn sm ${on ? 'pri' : ''}" id="splt">🖥️ ${on ? 'Cerrar página de referencia' : 'Ingreso rápido con página de resultados'}</button>`;
+    tbl.parentNode.insertBefore(bar, tbl);
+    bar.querySelector('#splt').onclick = () => { BRD.Brand.Device.set({ resSplit: !on }); render(); };
+    // resaltar sorteos ya celebrados sin resultado y guardar con Enter
+    const nowM = (() => { const p = U.parts(new Date()); return p.h * 60 + p.m; })();
+    lots.forEach(l => { const row = v.querySelector(`[data-row="${l.id}"]`); if (!row) return;
+      const due = d === U.today() && Lot.playsOn(l, d) && U.toMins(Lot.timeFor(l, d)) <= nowM && !DB.get('results', l.id + '_' + d);
+      if (due) { row.classList.add('res-due'); row.querySelector('td').insertAdjacentHTML('beforeend', '<br><span class="badge b-warn">Falta el resultado</span>'); }
+      const ins = row.querySelectorAll('.rn'); ins[2] && ins[2].addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); row.querySelector('[data-save]').click(); } });
+    });
+    if (!on) return;
+    const wrap = document.createElement('div'); wrap.className = 'res-split';
+    wrap.innerHTML = `<div class="card res-ref"><div class="row" style="justify-content:space-between"><b>Página de referencia</b><div class="row"><input id="rref" value="${U.esc(ref)}" style="width:260px"><button class="btn sm" id="rrefs">Cambiar</button><a class="btn sm" href="${U.esc(ref)}" target="_blank" rel="noopener noreferrer">Abrir en otra pestaña ↗</a></div></div>
+      <iframe src="${U.esc(ref)}" title="Resultados de referencia" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>
+      <p class="small mut" style="margin:6px 0 0">Solo para ver: escriba los números en el formulario. Si la página aparece en blanco, ese sitio no permite mostrarse dentro de otras páginas; use <b>Abrir en otra pestaña</b> y ponga las dos ventanas lado a lado.</p></div>`;
+    tbl.parentNode.insertBefore(wrap, tbl); wrap.appendChild(tbl); tbl.style.marginTop = '0';
+    wrap.querySelector('#rrefs').onclick = () => { let u = wrap.querySelector('#rref').value.trim(); if (!/^https:\/\//i.test(u)) return UI.toast('Escriba una dirección que empiece con https://', 'warn'); BRD.Brand.Device.set({ resRef: u }); render(); };
+    const first = v.querySelector('.res-due .rn'); if (first) first.focus();
   }
   function soldPrize(lot, d) {
     let sold = 0, prize = 0;
