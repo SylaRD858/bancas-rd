@@ -1106,10 +1106,14 @@
     async fetchWinter(leagueId, dateStr) {
       const d = dateStr || U.today(); let imported = 0, updated = 0;
       const r = await fetch(`https://statsapi.mlb.com/api/v1/schedule?sportId=17&startDate=${d}&endDate=${d}&hydrate=team,linescore`); if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json(); const DOM = /dominican|licey|escogido|aguilas|águilas|toros|estrellas|gigantes/i;
+      const j = await r.json(); const LIDOM = ['tigres del licey', 'leones del escogido', 'aguilas cibaenas', 'toros del este', 'estrellas orientales', 'gigantes del cibao'];
+      const nk = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      // limpieza: juegos de otras ligas de invierno que entraron por error (sin jugadas vendidas)
+      const used = new Set(); DB.all('tickets').forEach(t => (t.lines || []).forEach(l => (l.legs || []).forEach(x => used.add(x.gameId))));
+      DB.all('games').filter(g => g.league === leagueId && g.source === 'mlb' && !(LIDOM.includes(nk(g.home)) && LIDOM.includes(nk(g.away))) && !used.has(g.id)).forEach(g => DB.put('games', { id: g.id, _deleted: true, deletedAt: Date.now() }, { silent: true }));
       (j.dates || []).forEach(dd => (dd.games || []).forEach(gm => {
-        const h = gm.teams.home, a = gm.teams.away; const lgName = ((h.team.league || {}).name || '') + ' ' + h.team.name + ' ' + a.team.name;
-        if (!DOM.test(lgName)) return;
+        const h = gm.teams.home, a = gm.teams.away;
+        if (!(LIDOM.includes(nk(h.team.name)) && LIDOM.includes(nk(a.team.name)))) return;
         const st = gm.status || {}; const ds = st.detailedState || '';
         const status = /postpon|cancel|suspend/i.test(ds) ? 'suspendido' : st.abstractGameState === 'Final' ? 'final' : st.abstractGameState === 'Live' ? 'en_vivo' : 'programado';
         const start = new Date(gm.gameDate).getTime(); const p = U.parts(new Date(start)); const ls = gm.linescore || {};

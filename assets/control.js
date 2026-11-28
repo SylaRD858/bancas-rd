@@ -479,8 +479,24 @@
         <div class="small">🖼️ Logos oficiales: ${Object.entries(st.logos || {}).map(([k, x]) => `${x.ok ? '🟢' : '⚪'} ${U.esc((BRD.COMPANIES[k] || {}).name || k)}`).join(' · ') || 'pendiente'}</div>
         ${can ? `<label class="chk" style="margin-top:6px"><input type="checkbox" id="fauto" ${st.autoResults ? 'checked' : ''}> Publicar resultados automáticamente (nunca reemplaza los ingresados a mano)</label>` : ''}</div>
       <div><small class="mut">DEPORTES</small><br>última actualización hace ${ago(st.sports.lastRun)}<div class="small" style="margin-top:4px">${lg.map(([k, x]) => `${x.ok ? '🟢' : '🔴'} ${U.esc((DB.get('leagues', k) || {}).name || k)}${x.ok ? '' : ': ' + U.esc(x.error || '')}`).join(' · ') || '—'}</div></div></div>
+      ${Auth.can('results') ? `<div class="row" style="margin-top:8px"><label class="btn sm" style="margin:0">📥 Importar historial (CSV)<input type="file" id="fimp" accept=".csv,.txt" hidden></label><small class="mut">Columnas: fecha (AAAA-MM-DD o DD/MM/AAAA), lotería (nombre o código), 1ra, 2da, 3ra</small></div>` : ''}
       <p class="small mut" style="margin:8px 0 0">Un resultado automático se publica solo cuando se confirma dos veces (dos lecturas seguidas o dos fuentes iguales). Si corrige un número a mano, queda como manual y el sistema no lo vuelve a cambiar.</p>`;
     const fr = box.querySelector('#frun'); if (fr) fr.onclick = async () => { fr.disabled = true; fr.textContent = 'Consultando…'; try { await BRD.api.call('feeds/run', {}); await BRD.DB.pull(); UI.toast('Fuentes consultadas'); } catch (e) { UI.toast(e.message, 'bad'); } render(); };
+    const fi = box.querySelector('#fimp'); if (fi) fi.onchange = async () => {
+      const txt = await fi.files[0].text(); const n2 = x => String(x || '').trim().replace(/\D/g, '').padStart(2, '0').slice(-2);
+      const key = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const lots = Lot.list(); const byName = {}; lots.forEach(l => { byName[key(l.id)] = l.id; byName[key(l.name)] = l.id; });
+      const rows = []; let skip = 0;
+      txt.split(/\r?\n/).forEach(line => {
+        const c = line.split(/[;,\t]/).map(x => x.trim().replace(/^"|"$/g, '')); if (c.length < 5) return;
+        let d = c[0]; const m = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/); if (m) d = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+        const lot = byName[key(c[1])]; if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !lot) { skip++; return; }
+        rows.push({ date: d, lot, n1: n2(c[2]), n2: n2(c[3]), n3: n2(c[4]) });
+      });
+      if (!rows.length) return UI.toast('No se encontraron filas válidas en el archivo', 'warn');
+      if (!await UI.confirm(`¿Importar ${rows.length} resultados al historial?${skip ? ` (${skip} filas no reconocidas se omitirán)` : ''} No afecta tickets ni premios.`)) return;
+      try { let added = 0, bad = 0; for (let i = 0; i < rows.length; i += 2000) { const r = await BRD.api.call('lottery/import', { rows: rows.slice(i, i + 2000) }); added += r.added; bad += r.bad; } UI.toast(`${added} resultados nuevos en el historial${bad ? ` · ${bad} inválidos` : ''}`); feedStatus(box); } catch (e) { UI.toast(e.message, 'bad'); }
+    };
     const fa = box.querySelector('#fauto'); if (fa) fa.onchange = () => { DB.put('config', Object.assign({}, DB.cfg(), { autoResults: fa.checked })); DB.log('config', 'Resultados automáticos ' + (fa.checked ? 'activados' : 'desactivados')); setTimeout(() => feedStatus(box), 1500); };
   }
 

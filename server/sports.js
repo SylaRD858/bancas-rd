@@ -10,11 +10,13 @@ const fs = require('fs'), path = require('path');
 const ESPN = 'https://site.api.espn.com/apis/site/v2/sports/';
 const ESPN2 = 'https://site.api.espn.com/apis/v2/sports/';
 const MLB = 'https://statsapi.mlb.com/api/v1';
-const DOM = /dominican|licey|escogido|aguilas|águilas|toros|estrellas|gigantes/i;
+const LIDOM = ['tigres del licey', 'leones del escogido', 'aguilas cibaenas', 'toros del este', 'estrellas orientales', 'gigantes del cibao'];
+const nk = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const isLidom = (a, b) => LIDOM.includes(nk(a)) && LIDOM.includes(nk(b));
 
 function create({ BRD, DB, dataDir }) {
   const { U } = BRD;
-  const dir = path.join(dataDir, 'archive', 'sports'); fs.mkdirSync(dir, { recursive: true });
+  const dir = path.join(dataDir, 'archive', 'sports-v2'); /* v2: filtro exacto de LIDOM */ fs.mkdirSync(dir, { recursive: true });
   const mem = new Map(); const pending = new Map();
   const cacheGet = (k, ttl) => { const h = mem.get(k); return h && (ttl === Infinity || Date.now() - h.at < ttl) ? h.v : null; };
   const cacheSet = (k, v) => { mem.set(k, { at: Date.now(), v }); if (mem.size > 400) mem.delete(mem.keys().next().value); return v; };
@@ -56,7 +58,7 @@ function create({ BRD, DB, dataDir }) {
   async function leagueDay(l, date) {
     if (l.feed === 'mlb-winter') {
       const j = await json(`${MLB}/schedule?sportId=17&startDate=${date}&endDate=${date}&hydrate=team,linescore`);
-      return (j.dates || []).flatMap(d => d.games || []).filter(g => DOM.test(((g.teams.home.team.league || {}).name || '') + ' ' + g.teams.home.team.name + ' ' + g.teams.away.team.name)).map(g => normMlb(g, l.id));
+      return (j.dates || []).flatMap(d => d.games || []).filter(g => isLidom(g.teams.home.team.name, g.teams.away.team.name)).map(g => normMlb(g, l.id));
     }
     const j = await json(`${ESPN}${l.espn}/scoreboard?dates=${date.replace(/-/g, '')}&limit=400${l.sport === 'baloncesto' && /college/.test(l.espn) ? '&groups=50' : ''}${/college-football/.test(l.espn) ? '&groups=80' : ''}`);
     return (j.events || []).map(e => normEspn(e, l.id)).filter(Boolean);
@@ -151,12 +153,12 @@ function create({ BRD, DB, dataDir }) {
         const today = U.today(); const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7)); const season = m >= 7 ? y : y - 1;
         const sc = await json(`${MLB}/schedule?sportId=17&startDate=${season}-10-01&endDate=${today}&hydrate=team`);
         const T = {};
-        (sc.dates || []).flatMap(d => d.games || []).map(g => normMlb(g, lid)).filter(g => g.status === 'final' && DOM.test(g.home + ' ' + g.away)).forEach(g => {
+        (sc.dates || []).flatMap(d => d.games || []).map(g => normMlb(g, lid)).filter(g => g.status === 'final' && isLidom(g.home, g.away)).forEach(g => {
           [['home', 'away'], ['away', 'home']].forEach(([me, op]) => { const id = g[me + 'Id']; const t = T[id] = T[id] || { id, name: g[me], logo: g[me + 'Logo'], w: 0, l: 0, rf: 0, ra: 0 }; const a = g['score' + me[0].toUpperCase() + me.slice(1)], b = g['score' + op[0].toUpperCase() + op.slice(1)]; if (a > b) t.w++; else t.l++; t.rf += a; t.ra += b; });
         });
-        const rows = Object.values(T).sort((a, b) => (b.w / Math.max(1, b.w + b.l)) - (a.w / Math.max(1, a.w + a.l)));
+        const rows = Object.values(T).sort((a, b) => (b.w / Math.max(1, b.w + b.l)) - (a.w / Math.max(1, a.w + a.l)) || b.w - a.w);
         const lead = rows[0];
-        return cacheSet(key, { league: lid, groups: [{ name: 'Serie regular ' + season + '-' + String(season + 1).slice(2), cols: ['G', 'P', 'PCT', 'JD', 'CA', 'CP'], rows: rows.map(t => ({ id: t.id, name: t.name, logo: t.logo, v: [t.w, t.l, (t.w / Math.max(1, t.w + t.l)).toFixed(3).replace(/^0/, ''), lead ? ((lead.w - t.w + t.l - lead.l) / 2 || '–') : '–', t.rf, t.ra] })) }] });
+        return cacheSet(key, { league: lid, groups: [{ name: 'Serie regular ' + season + '-' + String(season + 1).slice(2), cols: ['G', 'P', 'PCT', 'JD', 'CA', 'CP'], rows: rows.map(t => ({ id: t.id, name: t.name, logo: t.logo, v: [t.w, t.l, (t.w / Math.max(1, t.w + t.l)).toFixed(3).replace(/^0/, ''), lead ? (Math.max(0, (lead.w - t.w + t.l - lead.l) / 2) || '–') : '–', t.rf, t.ra] })) }] });
       }
       const j = await json(`${ESPN2}${l.espn}/standings`);
       const want = { beisbol: ['wins', 'losses', 'winPercent', 'gamesBehind', 'streak'], baloncesto: ['wins', 'losses', 'winPercent', 'gamesBehind', 'streak'], futbol_americano: ['wins', 'losses', 'ties', 'winPercent', 'streak'], hockey: ['wins', 'losses', 'otLosses', 'points', 'streak'], futbol: ['gamesPlayed', 'wins', 'ties', 'losses', 'pointDifferential', 'points'] }[l.sport] || ['wins', 'losses'];

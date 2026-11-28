@@ -647,6 +647,18 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ticket: sanitize(me, 'tickets', DB.get('tickets', t.id)) });
     });
   }
+  if (p === 'lottery/import' && req.method === 'POST') {
+    if (!Auth.can('results', u)) return send(res, 403, { error: 'Sin permiso' });
+    const b = await body(req); const rows = Array.isArray(b.rows) ? b.rows.slice(0, 3000) : [];
+    const found = {}; let bad = 0;
+    rows.forEach(r => {
+      const ok = r && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.date <= U.today() && DB.get('lotteries', r.lot) && [r.n1, r.n2, r.n3].every(n => /^\d{2}$/.test(n));
+      if (!ok) { bad++; return; } (found[r.date] = found[r.date] || {})[r.lot] = [r.n1, r.n2, r.n3];
+    });
+    const added = lotx.store(found); boardCache.clear();
+    DB.log('resultados.importar', `${added} resultados importados al historial (${bad} filas inválidas)`);
+    return send(res, 200, { ok: true, added, bad, total: rows.length });
+  }
   if (p === 'feeds/run' && req.method === 'POST') {
     if (!Auth.can('results', u) && !Auth.can('games', u)) return send(res, 403, { error: 'Sin permiso' });
     if (!rateOk('feedrun', 6, 60000)) return send(res, 429, { error: 'Espere un momento' });
