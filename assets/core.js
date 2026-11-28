@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
 
-  const VERSION = '3.1.0';
+  const VERSION = '3.2.0';
   const LS_KEY = 'bancard_db_v2';
   const SS_KEY = 'bancard_session_v1';
   const COLLS = ['config', 'consorcios', 'bancas', 'users', 'roles', 'lotteries', 'results', 'leagues', 'games',
@@ -1084,7 +1084,7 @@
           scoreAway: away.score != null && status !== 'programado' ? Number(away.score) : null,
           scoreHome: home.score != null && status !== 'programado' ? Number(home.score) : null,
           period: st.shortDetail || st.detail || '', source: 'espn', extId: 'espn:' + ev.id,
-          awayLogo: away.team.logo || '', homeLogo: home.team.logo || '', awayAbbr: away.team.abbreviation || '', homeAbbr: home.team.abbreviation || '',
+          awayId: String(away.team.id || ''), homeId: String(home.team.id || ''), awayLogo: away.team.logo || '', homeLogo: home.team.logo || '', awayAbbr: away.team.abbreviation || '', homeAbbr: home.team.abbreviation || '',
           awayRec: ((away.records || [])[0] || {}).summary || '', homeRec: ((home.records || [])[0] || {}).summary || '', venue: (comp.venue && comp.venue.fullName) || '',
         };
         const odds = parseEspnOdds((comp.odds && comp.odds[0]) || null);
@@ -1094,7 +1094,7 @@
         } else {
           const upd = Object.assign({}, g);
           let changed = false;
-          if (!g.manualScore && (g.status !== base.status || g.scoreAway !== base.scoreAway || g.scoreHome !== base.scoreHome || g.period !== base.period || g.start !== base.start || g.homeLogo !== base.homeLogo || g.awayRec !== base.awayRec)) { Object.assign(upd, base); changed = true; }
+          if (!g.manualScore && (g.status !== base.status || g.scoreAway !== base.scoreAway || g.scoreHome !== base.scoreHome || g.period !== base.period || g.start !== base.start || g.homeLogo !== base.homeLogo || g.awayRec !== base.awayRec || g.homeId !== base.homeId)) { Object.assign(upd, base); changed = true; }
           // líneas: se actualizan mientras el juego no ha empezado y no estén bloqueadas
           if (odds && !g.oddsLocked && base.status === 'programado' && JSON.stringify(odds) !== JSON.stringify(g.odds)) { upd.odds = odds; changed = true; }
           if (changed) { DB.put('games', upd, { silent: true }); updated++; }
@@ -1116,11 +1116,11 @@
         const base = { league: leagueId, away: a.team.name, home: h.team.name, date: p.date, time: U.pad2(p.h) + ':' + U.pad2(p.m), start, status,
           scoreAway: status === 'programado' || a.score == null ? null : Number(a.score), scoreHome: status === 'programado' || h.score == null ? null : Number(h.score),
           period: status === 'en_vivo' && ls.currentInningOrdinal ? (ls.inningHalf === 'Top' ? '▲ ' : '▼ ') + ls.currentInningOrdinal : ds, source: 'mlb', extId: 'mlb:' + gm.gamePk,
-          awayLogo: `https://www.mlbstatic.com/team-logos/${a.team.id}.svg`, homeLogo: `https://www.mlbstatic.com/team-logos/${h.team.id}.svg`, awayAbbr: a.team.abbreviation || '', homeAbbr: h.team.abbreviation || '',
+          awayId: String(a.team.id), homeId: String(h.team.id), awayLogo: `https://www.mlbstatic.com/team-logos/${a.team.id}.svg`, homeLogo: `https://www.mlbstatic.com/team-logos/${h.team.id}.svg`, awayAbbr: a.team.abbreviation || '', homeAbbr: h.team.abbreviation || '',
           awayRec: a.leagueRecord ? a.leagueRecord.wins + '-' + a.leagueRecord.losses : '', homeRec: h.leagueRecord ? h.leagueRecord.wins + '-' + h.leagueRecord.losses : '', venue: (gm.venue || {}).name || '' };
         const g = DB.all('games').find(x => x.extId === base.extId);
         if (!g) { DB.put('games', Object.assign({ id: U.uid('g_'), odds: {}, oddsLocked: false }, base), { silent: true }); imported++; }
-        else if (!g.manualScore && ['status', 'scoreAway', 'scoreHome', 'period', 'start', 'awayRec'].some(k => g[k] !== base[k])) { DB.put('games', Object.assign({}, g, base), { silent: true }); updated++; }
+        else if (!g.manualScore && ['status', 'scoreAway', 'scoreHome', 'period', 'start', 'awayRec', 'homeId'].some(k => g[k] !== base[k])) { DB.put('games', Object.assign({}, g, base), { silent: true }); updated++; }
       }));
       return { imported, updated };
     },

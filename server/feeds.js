@@ -66,7 +66,7 @@ function toISO(dm, today) {
   return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-function create({ BRD, DB, log, resetTicketsFor }) {
+function create({ BRD, DB, log, resetTicketsFor, extraReaders = [] }) {
   const { U } = BRD;
   const status = { lottery: { lastRun: 0, lastOk: 0, published: 0, sources: {} }, sports: { lastRun: 0, leagues: {} }, started: Date.now() };
   const nowMins = () => { const p = U.parts(new Date()); return p.h * 60 + p.m; };
@@ -109,6 +109,12 @@ function create({ BRD, DB, log, resetTicketsFor }) {
     try {
       const today = U.today(), yest = U.addDays(today, -1);
       const reads = []; for (const s of SOURCES) { const r = await readSource(s, today); if (r) reads.push({ s, r }); }
+      for (const x of extraReaders) {
+        const st = status.lottery.sources[x.id] = Object.assign(status.lottery.sources[x.id] || {}, { name: x.name });
+        if (st.pausedUntil && Date.now() < st.pausedUntil) continue;
+        try { const r = await x.read(today); st.at = Date.now(); Object.assign(st, { ok: true, error: '', matched: Object.keys(r).length }); reads.push({ s: { name: x.name }, r }); }
+        catch (e) { Object.assign(st, { ok: false, at: Date.now(), error: e.message }); if (/HTTP (401|403|429)/.test(e.message)) st.pausedUntil = Date.now() + 6 * 3600000; }
+      }
       if (!reads.length) return;
       status.lottery.lastOk = Date.now();
       // logos de las loterias (si el administrador no subio uno propio)

@@ -516,7 +516,10 @@ function body(req) {
 }
 
 let lastScores = 0; const boardCache = new Map();
-const feeds = require('./feeds').create({ BRD, DB, log: (...a) => console.error(...a), resetTicketsFor: (lot, date) => resetTicketsFor(lot, date) });
+const lotx = require('./lotteries').create({ BRD, DB, dataDir: DATA_DIR, log: (...a) => console.error(...a) });
+const sportx = require('./sports').create({ BRD, DB, dataDir: DATA_DIR });
+const feeds = require('./feeds').create({ BRD, DB, log: (...a) => console.error(...a), resetTicketsFor: (lot, date) => resetTicketsFor(lot, date),
+  extraReaders: [{ id: 'rm', name: 'revistamercado.do (artículos diarios)', read: today => lotx.readRecent(today) }] });
 /* índice de cambios por tiempo: la sincronización no recorre toda la base cada vez */
 const changeLog = []; // { t, c, id } en orden de tiempo
 function noteChange(c, rec) { changeLog.push({ t: rec.updatedAt || Date.now(), c, id: rec.id }); if (changeLog.length > 400000) changeLog.splice(0, 100000); }
@@ -530,27 +533,40 @@ function changesSince(since) {
 async function handleApi(req, res, url) {
   const p = url.pathname.slice(5); const ip = ipOf(req);
   if (p === 'ping') return send(res, 200, { bancard: true, secure: true, version: DB.VERSION, now: Date.now(), uptime: Math.round(process.uptime()), mem: Math.round(process.memoryUsage().rss / 1048576) });
-  if (p === 'board' || p === 'board/history' || p === 'feeds') {
-    if (!rateOk('board:' + ip, 120, 60000)) return send(res, 429, { error: 'Demasiadas consultas' });
-    if (p === 'feeds') return send(res, 200, { now: Date.now(), autoResults: (DB.cfg() || {}).autoResults !== false, ...feeds.status });
+  if (p === 'board' || p === 'board/history' || p === 'feeds' || p.startsWith('sport/')) {
+    if (!rateOk('board:' + ip, 180, 60000)) return send(res, 429, { error: 'Demasiadas consultas' });
+    const qp = k => url.searchParams.get(k) || '';
+    if (p === 'feeds') return send(res, 200, { now: Date.now(), autoResults: (DB.cfg() || {}).autoResults !== false, ...feeds.status, history: lotx.status.history, logos: lotx.status.logos });
+    try {
+      if (p === 'sport/game') return send(res, 200, await sportx.game(str(qp('league'), 30), str(qp('ext'), 40)));
+      if (p === 'sport/team') return send(res, 200, await sportx.team(str(qp('league'), 30), str(qp('team'), 20)));
+      if (p === 'sport/standings') return send(res, 200, await sportx.standings(str(qp('league'), 30)));
+    } catch (e) { return send(res, 502, { error: 'No se pudo obtener la información: ' + e.message }); }
     if (p === 'board/history') {
-      const lot = str(url.searchParams.get('lot'), 40); const days = Math.min(120, Math.max(1, num(url.searchParams.get('days') || 30)));
-      const from = U.addDays(U.today(), -days);
-      const list = DB.all('results').filter(r => r.lot === lot && r.date >= from).sort((a, b) => b.date.localeCompare(a.date)).map(r => ({ date: r.date, n1: r.n1, n2: r.n2, n3: r.n3 }));
-      return send(res, 200, { lot, days, results: list });
+      const lot = str(qp('lot'), 40); const days = Math.min(1100, Math.max(1, num(qp('days') || 30)));
+      const from = U.addDays(U.today(), -days); const map = {};
+      lotx.histOf(lot, from).forEach(r => map[r.date] = r);
+      DB.all('results').filter(r => r.lot === lot && r.date >= from).forEach(r => map[r.date] = { date: r.date, n1: r.n1, n2: r.n2, n3: r.n3, src: r.source || 'manual' });
+      return send(res, 200, { lot, days, results: Object.values(map).sort((a, b) => b.date.localeCompare(a.date)) });
     }
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : U.today();
+    let date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : U.today();
+    if (date < U.addDays(U.today(), -1100) || date > U.addDays(U.today(), 30)) date = U.today();
     const ck = 'b:' + date; const hit = boardCache.get(ck);
     if (hit && Date.now() - hit.at < 8000) return send(res, 200, hit.data);
     const c = DB.cfg() || {};
+    const live = date >= U.addDays(U.today(), -1) && date <= U.addDays(U.today(), 2);
+    let games = live ? null : await sportx.day(date).catch(() => []);
+    const arch = lotx.dayOf(date); const companyLogos = {};
+    Object.keys(BRD.COMPANIES).forEach(k => { const u = lotx.logoUrl(k); if (u) companyLogos[k] = u; });
     const data = {
       now: Date.now(), today: U.today(), date, company: 'AuraSport', timezone: c.timezone,
-      lotteries: BRD.Lot.list().filter(l => l.active !== false).map(l => ({ id: l.id, name: l.name, company: l.company || 'otras', time: BRD.Lot.timeFor(l, date), plays: BRD.Lot.playsOn(l, date), logo: l.logo || '', logoSrc: l.logoSrc || '' })),
-      results: Object.fromEntries(DB.all('results').filter(r => r.date === date).map(r => [r.lot, { n1: r.n1, n2: r.n2, n3: r.n3, at: r.at, source: r.source || 'manual' }])),
+      lotteries: BRD.Lot.list().filter(l => l.active !== false).map(l => ({ id: l.id, name: l.name, company: l.company || 'otras', time: BRD.Lot.timeFor(l, date), plays: BRD.Lot.playsOn(l, date), logo: l.logo || '', logoSrc: l.logoSrc || companyLogos[l.company || 'otras'] || '' })), companyLogos,
+      results: Object.assign(Object.fromEntries(Object.entries(arch).map(([k, n]) => [k, { n1: n[0], n2: n[1], n3: n[2], source: 'archivo' }])), Object.fromEntries(DB.all('results').filter(r => r.date === date).map(r => [r.lot, { n1: r.n1, n2: r.n2, n3: r.n3, at: r.at, source: r.source || 'manual' }]))),
       leagues: DB.all('leagues').filter(l => l.active !== false).sort((a, b) => (a.order || 0) - (b.order || 0)).map(l => ({ id: l.id, name: l.name, sport: l.sport, logo: l.logo || '', logoSrc: l.logoSrc || '' })),
-      games: DB.all('games').filter(g => g.date === date && g.status !== 'cancelado').sort((a, b) => a.start - b.start).map(g => ({ id: g.id, league: g.league, away: g.away, home: g.home, start: g.start, status: g.status, scoreAway: g.scoreAway, scoreHome: g.scoreHome, period: g.period || '', awayLogo: g.awayLogo || '', homeLogo: g.homeLogo || '', awayAbbr: g.awayAbbr || '', homeAbbr: g.homeAbbr || '', awayRec: g.awayRec || '', homeRec: g.homeRec || '', venue: g.venue || '' })),
+      games: games || DB.all('games').filter(g => g.date === date && g.status !== 'cancelado').sort((a, b) => a.start - b.start).map(g => ({ id: g.id, extId: g.extId || '', awayId: g.awayId || '', homeId: g.homeId || '', league: g.league, away: g.away, home: g.home, start: g.start, status: g.status, scoreAway: g.scoreAway, scoreHome: g.scoreHome, period: g.period || '', awayLogo: g.awayLogo || '', homeLogo: g.homeLogo || '', awayAbbr: g.awayAbbr || '', homeAbbr: g.homeAbbr || '', awayRec: g.awayRec || '', homeRec: g.homeRec || '', venue: g.venue || '' })),
       feeds: { lottery: feeds.status.lottery.lastOk, sports: feeds.status.sports.lastRun },
     };
+    if (!live && date < U.today()) data.archived = true;
     boardCache.set(ck, { at: Date.now(), data }); if (boardCache.size > 60) boardCache.delete(boardCache.keys().next().value);
     return send(res, 200, data);
   }
@@ -634,7 +650,7 @@ async function handleApi(req, res, url) {
   if (p === 'feeds/run' && req.method === 'POST') {
     if (!Auth.can('results', u) && !Auth.can('games', u)) return send(res, 403, { error: 'Sin permiso' });
     if (!rateOk('feedrun', 6, 60000)) return send(res, 429, { error: 'Espere un momento' });
-    await Promise.all([feeds.lotteries(), feeds.sports(true)]); boardCache.clear();
+    await Promise.all([feeds.lotteries(), feeds.sports(true)]); boardCache.clear(); lotx.backfill(); lotx.refreshLogos(true);
     return send(res, 200, { ok: true, status: feeds.status });
   }
   if (p === 'scores' && req.method === 'POST') {
@@ -686,6 +702,12 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    const lm = url.pathname.match(/^\/logos\/([a-z]{2,12})$/);
+    if (lm) {
+      const f = lotx.logoFile(lm[1]); if (!f) { res.writeHead(404, SEC); return res.end('No encontrado'); }
+      const ext = path.extname(f); const type = { '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.ico': 'image/x-icon' }[ext] || 'application/octet-stream';
+      res.writeHead(200, Object.assign({ 'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" }, SEC)); return res.end(fs.readFileSync(f));
+    }
     let p = decodeURIComponent(url.pathname); if (p === '/') p = '/index.html';
     const file = path.join(ROOT, path.normalize(p));
     const rel = path.relative(ROOT, file);
@@ -711,7 +733,7 @@ const server = http.createServer(async (req, res) => {
     console.log('Usuario inicial: admin / ' + (process.env.ADMIN_PASSWORD ? '(valor de ADMIN_PASSWORD)' : 'admin123') + '  -> se pedirá cambiarla al entrar');
   }
   setInterval(() => { try { BRD.gradeAll(); } catch (e) { console.error('grade', e.message); } }, 30000);
-  feeds.start();
+  feeds.start(); lotx.start();
   server.listen(PORT, () => console.log(`AuraSport seguro en http://localhost:${PORT}  ·  datos: ${store.describe()}`));
   const bye = () => { try { store.flush && store.flush(); } catch (e) { } process.exit(0); };
   process.on('SIGTERM', bye); process.on('SIGINT', bye);
